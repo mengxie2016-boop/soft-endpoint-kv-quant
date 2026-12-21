@@ -243,3 +243,32 @@ def make_streaming_cache(qk=None, qv=None, R: int = 128, G: int = 128, collect: 
             return k, v
 
     return StreamingKVCache()
+
+
+
+def kv_cache_storage(T: int, n_layers: int, n_kv_heads: int, head_dim: int, R: int = 128, G: int = 128,
+                     quantized: bool = True, bits: int = 2, n_levels: int = 4) -> Dict[str, float]:
+    """Theoretical KV-cache storage of the KIVI layout for a cache of length T (all layers).
+
+    Quantized part: bits-bit codes plus one FP16 minimum and one FP16 maximum per group of G
+    elements; the unquantized residual (recent tokens) is stored in FP16.  The codebook metadata is
+    n_levels FP32 levels per role (K and V), shared by all layers; thresholds are level midpoints
+    and are not stored.  Returns sizes in MB (2**20 bytes) and the compression ratio against FP16.
+    """
+    nq = quantized_token_count(T, R, G) if quantized else 0
+    elems_kv = 2 * n_layers * n_kv_heads * head_dim * T
+    q_elems = 2 * n_layers * n_kv_heads * head_dim * nq
+    quant_bits = float(bits) * q_elems
+    n_blocks = nq // G
+    k_groups_n = n_layers * n_kv_heads * head_dim * n_blocks
+    Gv = value_group_size(head_dim, G)
+    v_groups_n = n_layers * n_kv_heads * nq * (head_dim // Gv)
+    scale_bits = 32.0 * (k_groups_n + v_groups_n)
+    resid_bits = 16.0 * (elems_kv - q_elems)
+    cb_bytes = 0 if nq == 0 else 2 * n_levels * 4
+    mb = 8 * 2 ** 20
+    total_mb = (quant_bits + scale_bits + resid_bits) / mb + cb_bytes / 2 ** 20
+    fp16_mb = 16.0 * elems_kv / mb
+    return dict(cache_len=T, quantized_tokens=nq, kv_quant_MB=quant_bits / mb, kv_scales_MB=scale_bits / mb,
+                kv_residual_fp16_MB=resid_bits / mb, codebook_metadata_bytes=cb_bytes, kv_total_MB=total_mb,
+                fp16_equiv_MB=fp16_mb, compression_vs_fp16=fp16_mb / total_mb if total_mb else float("nan"))
