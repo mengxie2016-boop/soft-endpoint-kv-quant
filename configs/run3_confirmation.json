@@ -1,1 +1,41 @@
-{}
+{
+  "_comment": "Command-line configurations of scripts/run_eval.py that reproduce the confirmation-run (Run 3) evaluation settings. The original confirmation run used a single Kaggle script; these configurations express the same settings with the standalone CLI.",
+  "neighborhood_7b": {
+    "model": "Qwen/Qwen2.5-7B-Instruct",
+    "methods": "run3-neighborhood",
+    "parts": "calib,ppl",
+    "residuals": "128,0",
+    "ppl_chunk": 128
+  },
+  "residual_window_7b": {
+    "model": "Qwen/Qwen2.5-7B-Instruct",
+    "methods": "run3-residual",
+    "parts": "calib,ppl",
+    "residuals": "0,32,64,128",
+    "ppl_chunk": 32,
+    "note": "32-token streaming chunks; values are not comparable with the 128-token-chunk protocol"
+  },
+  "longbench_7b_first100": {
+    "model": "Qwen/Qwen2.5-7B-Instruct",
+    "methods": "run3-longbench",
+    "parts": "calib,longbench",
+    "lb_R": 128,
+    "lb_offset": 0,
+    "lb_n": 100
+  },
+  "longbench_7b_new60": {
+    "model": "Qwen/Qwen2.5-7B-Instruct",
+    "methods": "run3-longbench",
+    "parts": "calib,longbench",
+    "lb_R": 128,
+    "lb_offset": 40,
+    "lb_n": 60
+  },
+  "wikitext_3b": {
+    "model": "Qwen/Qwen2.5-3B-Instruct",
+    "methods": "run3-3b",
+    "parts": "calib,ppl",
+    "residuals": "128,0",
+    "ppl_chunk": 128
+  }
+}
