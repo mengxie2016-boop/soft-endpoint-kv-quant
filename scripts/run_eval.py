@@ -50,8 +50,14 @@ METHODS = {
     "C5_Soft88": ("Soft88", "Soft88"),
     "C6_K76_V92": ("Soft76", "Soft92"),
     "C7_LayerRouted": ("ROUTED", "ROUTED"),
+    # local endpoint neighborhood around C6 (confirmation run)
+    "R3_K72_V92": ("Soft72", "Soft92"),
+    "R3_K80_V92": ("Soft80", "Soft92"),
+    "R3_K76_V88": ("Soft76", "Soft88"),
+    "R3_K76_V96": ("Soft76", "Soft96"),
 }
-SOFT_E = {"Soft76": 0.76, "Soft82": 0.82, "Soft88": 0.88, "Soft92": 0.92}
+SOFT_E = {"Soft72": 0.72, "Soft76": 0.76, "Soft80": 0.80, "Soft82": 0.82, "Soft88": 0.88,
+          "Soft92": 0.92, "Soft96": 0.96}
 DEFAULT_METHODS = "FP16,KIVI-INT,EP2-MSE,LloydMax-Asym,AEP2-Both,C2_AEP2K_EP2V,C3_EP2K_AEP2V,C4_Soft82,C5_Soft88,C6_K76_V92,C7_LayerRouted"
 RUN2_CANDIDATES = ["C0_EP2", "C1_AEP2", "C2_AEP2K_EP2V", "C3_EP2K_AEP2V",
                    "C4_Soft82", "C5_Soft88", "C6_K76_V92", "C7_LayerRouted"]
@@ -60,7 +66,14 @@ METHOD_PRESETS = {
     "run2-candidates": list(RUN2_CANDIDATES),
     "screening": ["FP16", "KIVI-INT", "EP2-MSE", "LloydMax-Asym", "RAEQ-KV", "Rev-KV",
                   "AEP2-Both", "AEP2-K+LM-V", "LM-K+AEP2-V"],
+    # confirmation run (Run 3)
+    "run3-neighborhood": ["C6_K76_V92", "R3_K72_V92", "R3_K80_V92", "R3_K76_V88", "R3_K76_V96"],
+    "run3-residual": ["KIVI-INT", "EP2-MSE", "AEP2-Both", "C4_Soft82", "C5_Soft88", "C6_K76_V92"],
+    "run3-longbench": ["FP16", "KIVI-INT", "EP2-MSE", "C5_Soft88", "C6_K76_V92"],
+    "run3-3b": ["FP16", "KIVI-INT", "EP2-MSE", "LloydMax-Asym", "AEP2-Both", "C4_Soft82",
+                "C5_Soft88", "C6_K76_V92"],
 }
+PPL_CHUNK = 128
 
 
 def expand_methods(spec: str):
@@ -80,15 +93,23 @@ def parse_args():
     p.add_argument("--model", default="Qwen/Qwen2.5-7B-Instruct")
     p.add_argument("--methods", default=DEFAULT_METHODS,
                    help="comma-separated methods, or a preset: run2 = FP16 + C0..C7; "
-                        "run2-candidates = C0..C7; screening = FP16 + screening baselines")
+                        "run2-candidates = C0..C7; screening = FP16 + screening baselines; "
+                        "run3-neighborhood, run3-residual, run3-longbench, run3-3b = confirmation-run sets")
     p.add_argument("--parts", default="calib,ppl,longbench")
     p.add_argument("--residuals", default="128,0", help="residual windows for WikiText-2 PPL")
+    p.add_argument("--ppl-chunk", type=int, default=PPL_CHUNK,
+                   help="streaming chunk (tokens) for WikiText-2 PPL; 128 is the default protocol. "
+                        "Residual windows R in 1..G-1 act exactly like R=G with 128-token chunks, so "
+                        "use e.g. --ppl-chunk 32 to distinguish R=32 and R=64 from R=128")
     p.add_argument("--G", type=int, default=128)
     p.add_argument("--alpha", type=float, default=AEP2_ALPHA)
     p.add_argument("--n-cal-seq", type=int, default=4)
     p.add_argument("--n-test-seq", type=int, default=32)
     p.add_argument("--lb-tasks", default="lcc,triviaqa,hotpotqa")
     p.add_argument("--lb-n", type=int, default=40)
+    p.add_argument("--lb-offset", type=int, default=0,
+                   help="skip this many qualifying LongBench examples per task before taking --lb-n; "
+                        "e.g. --lb-offset 40 --lb-n 60 evaluates qualifying positions 40..99")
     p.add_argument("--lb-R", type=int, default=128)
     p.add_argument("--lb-max-input", type=int, default=4096)
     p.add_argument("--lb-min-input", type=int, default=1024)
@@ -227,11 +248,15 @@ def main():
     if "ppl" in parts:
         test_ids = load_wt("test")[: args.n_test_seq * SEQ]
 
+        step = args.ppl_chunk
+        if step <= 0:
+            raise SystemExit("--ppl-chunk must be positive")
+
         def stream_nll(ids_1d, method, R):
             ids = ids_1d.to(IN_DEV)
             cache = cache_for(method, R)
             nll, cnt, prev_last = 0.0, 0, None
-            for s in range(0, ids.numel(), 128):
+            for s in range(0, ids.numel(), step):
                 chunk = ids[s:s + 128].unsqueeze(0)
                 logits = fwd(chunk, cache)[0].float()
                 tgt = chunk[0].to(logits.device)
@@ -247,7 +272,8 @@ def main():
             free_mem()
             return nll / cnt
 
-        pa = res["ppl"] = dict(n_test_seq=args.n_test_seq, seq_len=SEQ, rows=[], seq_nll={}, bootstrap=[])
+        pa = res["ppl"] = dict(n_test_seq=args.n_test_seq, seq_len=SEQ, chunk=args.ppl_chunk,
+                               residuals=residuals, rows=[], seq_nll={}, bootstrap=[])
         fp = [stream_nll(test_ids[i * SEQ:(i + 1) * SEQ], "FP16", 128) for i in range(args.n_test_seq)]
         pa["seq_nll"]["FP16"] = fp
         fp_nll = float(np.mean(fp))
@@ -300,20 +326,28 @@ def main():
             free_mem()
             return tok.decode(gen, skip_special_tokens=True)
 
-        pb = res["longbench"] = dict(R=args.lb_R, n=args.lb_n, scores={}, per_example={}, predictions={},
+        pb = res["longbench"] = dict(R=args.lb_R, n=args.lb_n, offset=args.lb_offset, scores={},
+                                     per_example={}, predictions={},
                                      lcc_stats={}, qa_first_line={}, bootstrap=[], task_info={})
         for t in tasks:
             rows = LB.load_task(root, t)
             sel = []
+            n_qual = 0
             for idx, ex in enumerate(rows):
                 ids, raw_len, trunc = LB.build_prompt_ids_chat(tok, t, ex, args.lb_max_input)
                 if int(ids.numel()) < args.lb_min_input:
                     continue
-                sel.append(dict(ids=ids, answers=ex["answers"], truncated=trunc))
+                pos = n_qual
+                n_qual += 1
+                if pos < args.lb_offset:
+                    continue
+                sel.append(dict(ids=ids, answers=ex["answers"], truncated=trunc, pos=pos, file_idx=idx))
                 if len(sel) >= args.lb_n:
                     break
             pb["task_info"][t] = dict(n=len(sel), n_truncated=sum(s["truncated"] for s in sel),
-                                      chat_template=t in LB.CHAT_TASKS)
+                                      chat_template=t in LB.CHAT_TASKS,
+                                      qualifying_positions=[s["pos"] for s in sel],
+                                      file_idx=[s["file_idx"] for s in sel])
             for m in methods:
                 preds = [greedy(s["ids"], m, LB.DATASET2MAXGEN[t]) for s in sel]
                 sc = [100.0 * LB.score_example(t, p, s["answers"]) for p, s in zip(preds, sel)]
@@ -339,6 +373,14 @@ def main():
                 vals = [pb["scores"][t][m] for t in tasks if m in pb["scores"].get(t, {})]
                 if vals:
                     pb["scores"].setdefault("Avg", {})[m] = float(np.mean(vals))
+        # pooled comparison: per-example scores of all tasks concatenated (as in the confirmation run)
+        if len(tasks) > 1:
+            ms = [m for m in methods if all(m in pb["per_example"].get(t, {}) for t in tasks)]
+            pooled = {m: [x for t in tasks for x in pb["per_example"][t][m]] for m in ms}
+            for i, m1 in enumerate(ms):
+                for m2 in ms[:i]:
+                    b = paired_bootstrap(pooled[m1], pooled[m2], args.n_boot, args.seed)
+                    pb["bootstrap"].append(dict(task="ALL(pooled)", method=m1, ref=m2, **b))
 
     res["elapsed_s"] = time.time() - T0
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -510,7 +552,8 @@ def to_markdown(res) -> str:
               f"- stability: {json.dumps(rt['stability'])}", ""]
     pa = res.get("ppl") or {}
     if pa.get("rows"):
-        L += ["## WikiText-2 test PPL", "", f"- FP16 PPL: {pa['fp16_ppl']:.4f}", "",
+        L += ["## WikiText-2 test PPL", "", f"- FP16 PPL: {pa['fp16_ppl']:.4f}",
+              f"- streaming chunk: {pa.get('chunk', 128)} tokens", "",
               "| R | method | PPL | dNLL vs FP16 |", "|---|---|---|---|"]
         for r in pa["rows"]:
             L.append(f"| {r['R']} | {r['method']} | {r['ppl']:.4f} | {r['dNLL']:.5f} |")
@@ -521,7 +564,8 @@ def to_markdown(res) -> str:
     pb = res.get("longbench") or {}
     if pb.get("scores"):
         tasks = [t for t in pb["scores"] if t != "Avg"]
-        L += [f"## LongBench R={pb['R']}", "", "| method | " + " | ".join(tasks + ["Avg"]) + " |",
+        off = pb.get("offset", 0)
+        L += [f"## LongBench R={pb['R']}" + (f" (qualifying positions {off}..{off + pb['n'] - 1})" if off else ""), "", "| method | " + " | ".join(tasks + ["Avg"]) + " |",
               "|" + "---|" * (len(tasks) + 2)]
         for m in res["methods"]:
             L.append(f"| {m} | " + " | ".join(f"{pb['scores'].get(t, {}).get(m, float('nan')):.2f}"
