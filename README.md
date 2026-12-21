@@ -31,6 +31,15 @@ Keys and values are calibrated separately on held-out WikiText-2 training text.
 | `C6_K76_V92` | SoftEndpoint e=0.76 | SoftEndpoint e=0.92 |
 | `C7_LayerRouted` | routed {EP2, AEP2} | routed {EP2, AEP2} |
 
+## Confirmation-run candidates (local neighborhood of `C6`)
+
+| id | K codebook | V codebook |
+|---|---|---|
+| `R3_K72_V92` | SoftEndpoint e=0.72 | SoftEndpoint e=0.92 |
+| `R3_K80_V92` | SoftEndpoint e=0.80 | SoftEndpoint e=0.92 |
+| `R3_K76_V88` | SoftEndpoint e=0.76 | SoftEndpoint e=0.88 |
+| `R3_K76_V96` | SoftEndpoint e=0.76 | SoftEndpoint e=0.96 |
+
 ## Layout
 
 ```
@@ -40,6 +49,8 @@ src/longbench.py   LongBench prompts (LCC raw, QA with chat template) and offici
 src/metrics.py     paired bootstrap
 scripts/run_eval.py  CLI: calibration, WikiText-2 PPL (R=128, R=0), LongBench, bootstrap CIs
 tests/             unit tests (NumPy only)
+configs/           command-line configurations of the confirmation run (Run 3)
+results_reference/ saved Run 2 and Run 3 results used by the tests
 ```
 
 ## Usage
@@ -59,6 +70,23 @@ Method presets for `--methods`: `run2` selects `FP16` plus the Run 2 candidates 
 `C1_AEP2`, `C2_AEP2K_EP2V`, `C3_EP2K_AEP2V`, `C4_Soft82`, `C5_Soft88`, `C6_K76_V92` and
 `C7_LayerRouted`; `run2-candidates` selects `C0`--`C7` without `FP16`; `screening` selects `FP16`
 and the screening baselines. Presets can be mixed with method names.
+
+Confirmation-run presets: `run3-neighborhood` (`C6` and its four neighbors), `run3-residual`
+(`KIVI-INT`, `EP2-MSE`, `AEP2-Both`, `C4`, `C5`, `C6`), `run3-longbench` (`FP16`, `KIVI-INT`,
+`EP2-MSE`, `C5`, `C6`) and `run3-3b` (`FP16`, `KIVI-INT`, `EP2-MSE`, `LloydMax-Asym`, `AEP2-Both`,
+`C4`, `C5`, `C6`). `--ppl-chunk 32` streams WikiText-2 in 32-token chunks, which is needed to
+distinguish residual windows `R = 32` and `R = 64` from `R = 128`; perplexities from 32-token and
+128-token chunks are not directly comparable, especially at `R = 0`. `--lb-offset K` skips the first
+`K` qualifying LongBench examples per task, so `--lb-offset 40 --lb-n 60` evaluates qualifying
+positions 40..99. LongBench output also contains pooled paired bootstrap comparisons over all tasks
+(`ALL(pooled)`). `src/kv_quant.py: kv_cache_storage` computes the theoretical packed KV-cache
+storage of the KIVI layout; the evaluation cache itself stores dequantized FP16 tensors.
+`configs/run3_confirmation.json` lists the settings of each confirmation-run part.
+
+`tests/test_run3_confirmation.py` checks the saved confirmation-run results (parity with the earlier
+runs, soft-endpoint codebook structure for the 7B and 3B models, neighborhood and residual-window
+results, LongBench splits and pooled comparisons, storage accounting, 3B comparisons) and the new
+CLI presets and options.
 
 `tests/test_run2_reproduction.py` checks that the soft-endpoint fitting (tail-weighted objective on
 the calibration samples, separate K/V fits, coarse grid step 0.005 and refinement step 0.001) gives
