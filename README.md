@@ -51,6 +51,8 @@ scripts/run_eval.py  CLI: calibration, WikiText-2 PPL (R=128, R=0), LongBench, b
 tests/             unit tests (NumPy only)
 configs/           command-line configurations of the confirmation run (Run 3)
 results_reference/ saved Run 2 and Run 3 results used by the tests
+experiments/       ablation, cross-family experiments, and figure generation
+results/           saved ablation and cross-family results
 ```
 
 ## Usage
@@ -101,6 +103,60 @@ Evaluation protocol: WikiText-2 train, 4 x 2048 tokens for calibration; WikiText
 examples with fewer than 1024 prompt tokens skipped. LCC uses the raw prompt; the QA tasks use
 the Instruct chat template with the system instruction "Answer the question concisely with only
 the short answer."
+
+## Ablation and cross-family experiments
+
+The standalone experiments in `experiments/` evaluate residual windows `R = 0` and `R = 128`.
+Run the following commands from the repository root.
+
+| experiment | models | evaluation |
+|---|---|---|
+| `experiments/exp1_ablation_recal_bench.py` | `Qwen/Qwen2.5-3B-Instruct`, `Qwen/Qwen2.5-7B-Instruct` | Validation-based recalibration on WikiText-2 and C4, orthogonal ablation of endpoint shrinkage and tail weighting, and a packed-cache benchmark on NVIDIA T4 |
+| `experiments/exp2_cross_family_gen.py` | `Llama-3.2-3B-Instruct` (`unsloth/Llama-3.2-3B-Instruct`) | WikiText-2 and C4 perplexity, LongBench, needle retrieval, GSM8K, and autoregressive generation drift relative to FP16 |
+| `experiments/colab_exp3_third_family.ipynb` | Ministral-3-3B-Instruct-2512 (`mistralai/Ministral-3-3B-Instruct-2512-BF16`) | Perplexity, cross-domain calibration between WikiText-2 and C4, LongBench, and autoregressive generation drift |
+
+The first two scripts were run on Kaggle with GPU T4 x2 and Internet enabled. The 7B phase
+requires two GPUs and starts when at least 25 minutes of the default 110-minute budget remain;
+`--skip-7b` omits it. Results are saved incrementally, and rerunning with the same output
+directory resumes from saved checkpoints.
+
+```bash
+python experiments/exp1_ablation_recal_bench.py --out results/rerun_exp1
+python experiments/exp2_cross_family_gen.py --out results/rerun_exp2
+```
+
+For the third experiment, open `experiments/colab_exp3_third_family.ipynb` in Google Colab,
+select a T4 GPU runtime, and run all cells. The notebook installs its dependencies and saves
+`/content/exp3_third_family_results.json`; set `AUTO_DOWNLOAD = True` in the last cell to download it.
+
+### T4 packed-cache benchmark
+
+The benchmark in `exp1_ablation_recal_bench.py` compares FP16, KIVI-INT2, and Soft-Endpoint
+on a synthetic cache with the Qwen2.5-3B KV-cache dimensions, at context lengths 2048, 4096,
+8192, and 16384. It measures actual packed storage, peak memory, packing time, unpacking time,
+and attention-step latency. Soft-Endpoint and KIVI-INT2 use the same storage layout:
+2.25 bits/element and 7.11x compression relative to FP16 at `R = 0`.
+The benchmark uses eager PyTorch rather than a fused kernel. Accuracy experiments use
+simulated quantization; only this benchmark stores actual packed uint8 codes.
+
+### Saved results and figures
+
+- `results/exp1/results.json`, `results/exp1/results.csv`
+- `results/exp2/results.json`, `results/exp2/results.csv`
+- `results/exp3/exp3_third_family_results.json`
+
+The JSON files retain the per-item measurements and calibration records. The saved exp1
+`rows` list and CSV omit 16 reused evaluations of identical codebooks; these remain in
+`records` and `jobs`, and the figure script reconstructs them automatically.
+
+```bash
+pip install matplotlib
+python experiments/make_figures.py --input results --output figures
+```
+
+This writes four vector PDFs to `figures/`: codebook geometry, orthogonal ablation,
+cross-family evaluation, and packed memory and latency. `--fig1-only` generates only the
+codebook geometry figure.
 
 ## License
 

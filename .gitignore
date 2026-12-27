@@ -1,4 +1,16 @@
 __pycache__/
 *.pyc
-results/
+/results/*
+!/results/exp1/
+!/results/exp2/
+!/results/exp3/
+/results/exp1/*
+/results/exp2/*
+/results/exp3/*
+!/results/exp1/results.json
+!/results/exp1/results.csv
+!/results/exp2/results.json
+!/results/exp2/results.csv
+!/results/exp3/exp3_third_family_results.json
+/figures/
 longbench_data/
